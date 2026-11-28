@@ -1,5 +1,10 @@
 # BeastXP
 
+## 1.5.0
+
+- New *Text position* option: place the bar's text *Inside* the bar (the default), or centered *Above* or *Below* it with no width truncation, so thin or narrow bars can still show a full line of text. Pick it in the right-click menu under *Text position*, on the settings page under *Text*, or with `/petxp textpos inside`, `above` or `below`.
+- New optional *Border* around the bar: choose *None* (the default), *1 px*, *2 px* or *3 px*, and pick a *Border color* (black, gray, white, or any color from the color picker or a hex code). Available under *Border* in the right-click menu, on the settings page under *Bar*, or with `/petxp border on`, `off`, `1`-`3`, or `/petxp border color <color>`.
+
 ## 1.4.0
 
 - The tooltip now shows your pet's experience per hour and the time to its next level. They count only while your pet is out and start over at each login and for a different pet. For the first minute the tooltip says it is gathering. Turn them off with *Experience rate in tooltip* in the right-click menu, on the settings page or with `/petxp rate off`. Start them over with *Reset session* or `/petxp session reset`, and see them in chat with `/petxp session`.

@@ -1003,6 +1003,65 @@ test("an unknown text style is refused, and a broken saved one falls back to ful
     assert_eq(BeastXPBar.text:GetText(), "Level 14   340 / 2150  (15%)")
 end)
 
+test("text position places the text inside, above or below the bar", function()
+    __boot({ pet = hunterPet() })
+    local bar = BeastXPBar
+    assert_eq(BeastXPDB.textPosition, "inside")
+    assert_eq(#bar.text.__points, 2, "inside text not anchored on both sides")
+    assert_eq(bar.text.__points[1][1], "LEFT")
+    assert_eq(bar.text.__points[1][2], bar.status)
+    assert_eq(bar.text.__points[2][1], "RIGHT")
+    assert_eq(bar.text.__points[2][2], bar.status)
+
+    SlashCmdList.BEASTXP("textpos below")
+    assert_eq(BeastXPDB.textPosition, "below")
+    assert_true(__printed("text position set to below"), "no confirmation")
+    assert_eq(#bar.text.__points, 1, "below text clamped to bar width")
+    local point, relTo, relPoint, x, y = bar.text:GetPoint()
+    assert_eq(point, "TOP")
+    assert_eq(relTo, bar)
+    assert_eq(relPoint, "BOTTOM")
+    assert_eq(x, 0)
+    assert_eq(y, -3)
+
+    SlashCmdList.BEASTXP("textposition above")
+    assert_eq(BeastXPDB.textPosition, "above")
+    point, relTo, relPoint, x, y = bar.text:GetPoint()
+    assert_eq(point, "BOTTOM")
+    assert_eq(relTo, bar)
+    assert_eq(relPoint, "TOP")
+    assert_eq(x, 0)
+    assert_eq(y, 3)
+
+    -- In Edit Mode the label lifts above the bar's text when the text is above,
+    -- and follows font size changes.
+    local _, _, _, _, editY = bar.editName:GetPoint()
+    assert_true(editY > 3, "Edit Mode label overlaps text above the bar")
+    SlashCmdList.BEASTXP("size 20")
+    local _, _, _, _, tallerY = bar.editName:GetPoint()
+    assert_true(tallerY > editY, "Edit Mode label did not clear a larger font")
+
+    -- /petxp text inside|above|below also works, and moves the Edit Mode label back.
+    SlashCmdList.BEASTXP("text inside")
+    assert_eq(BeastXPDB.textPosition, "inside")
+    assert_eq(#bar.text.__points, 2)
+    assert_eq(select(5, bar.editName:GetPoint()), 3, "Edit Mode label stayed lifted")
+
+    -- An unknown position is refused, and a broken saved one falls back to inside.
+    SlashCmdList.BEASTXP("textpos sideways")
+    assert_true(__printed("use inside, above or below"), "no usage for a bad position")
+    assert_eq(BeastXPDB.textPosition, "inside")
+
+    __boot({ pet = hunterPet(), db = { textPosition = "below" } })
+    assert_eq(BeastXPDB.textPosition, "below")
+    assert_eq(select(1, BeastXPBar.text:GetPoint()), "TOP")
+    assert_eq(select(3, BeastXPBar.text:GetPoint()), "BOTTOM")
+
+    __boot({ pet = hunterPet(), db = { textPosition = "sideways" } })
+    assert_eq(BeastXPDB.textPosition, "inside")
+    assert_eq(#BeastXPBar.text.__points, 2)
+end)
+
 --------------------------------------------------------------------------------
 -- Settings page
 --------------------------------------------------------------------------------
@@ -1011,6 +1070,129 @@ local function open_page()
     SlashCmdList.BEASTXP("")
     assert_true(__settings_page():IsVisible(), "settings page not open")
 end
+
+test("the right-click menu and settings page change text position, and Defaults resets it", function()
+    __boot({ pet = hunterPet() })
+    __script(BeastXPBar, "OnMouseUp", "RightButton")
+    local inside = __menu_item("Text position", "Inside")
+    local above = __menu_item("Text position", "Above")
+    local below = __menu_item("Text position", "Below")
+    assert_true(inside and above and below, "Text position menu entries missing")
+    assert_true(__menu_selected(inside), "Inside not selected on a fresh install")
+
+    __menu_click(below)
+    assert_eq(BeastXPDB.textPosition, "below")
+    assert_true(__menu_selected(below))
+    assert_eq(select(1, BeastXPBar.text:GetPoint()), "TOP")
+
+    open_page()
+    local dropdown = __control("Text position", "WowStyle1DropdownTemplate")
+    local preview = __control("Preview", nil, "Frame")
+    assert_eq(__dropdown_text(dropdown), "Below")
+    assert_eq(select(1, preview.text:GetPoint()), "TOP")
+    assert_eq(select(3, preview.text:GetPoint()), "BOTTOM")
+
+    __dropdown_pick(dropdown, "Above")
+    assert_eq(BeastXPDB.textPosition, "above")
+    assert_eq(select(1, BeastXPBar.text:GetPoint()), "BOTTOM")
+    assert_eq(select(1, preview.text:GetPoint()), "BOTTOM")
+    assert_eq(select(3, preview.text:GetPoint()), "TOP")
+
+    -- Defaults puts text position back inside.
+    __script(__page_button("Defaults"), "OnClick")
+    __script(__page_button("Click again"), "OnClick")
+    assert_eq(BeastXPDB.textPosition, "inside")
+    assert_eq(__dropdown_text(dropdown), "Inside")
+    assert_eq(#BeastXPBar.text.__points, 2)
+    assert_eq(#preview.text.__points, 2)
+end)
+
+test("the optional border draws around the bar, takes a colour and resets with Defaults", function()
+    __boot({ pet = hunterPet() })
+    local bar = BeastXPBar
+    assert_eq(BeastXPDB.borderSize, 0)
+    assert_false(bar.border.top:IsShown(), "border shown on a fresh install")
+
+    -- Slash commands turn it on, set thickness and colour, and turn it off.
+    SlashCmdList.BEASTXP("border on")
+    assert_eq(BeastXPDB.borderSize, 1)
+    assert_true(bar.border.top:IsShown() and bar.border.bottom:IsShown()
+        and bar.border.left:IsShown() and bar.border.right:IsShown(), "border edges not shown")
+    assert_eq(bar.border.top:GetHeight(), 1)
+    assert_eq(bar.border.left:GetWidth(), 1)
+    assert_eq(bar.border.top.__color[1], 0)
+    assert_eq(bar.border.top.__color[4], 1)
+
+    SlashCmdList.BEASTXP("border 3")
+    assert_eq(BeastXPDB.borderSize, 3)
+    assert_eq(bar.border.top:GetHeight(), 3)
+    assert_eq(bar.border.right:GetWidth(), 3)
+
+    -- A thicker border pushes outside text out so it clears the border.
+    SlashCmdList.BEASTXP("textpos below")
+    assert_eq(select(5, bar.text:GetPoint()), -5, "below text did not clear a 3 px border")
+    SlashCmdList.BEASTXP("border 1")
+    assert_eq(select(5, bar.text:GetPoint()), -3, "below text did not return for a 1 px border")
+
+    SlashCmdList.BEASTXP("border color white")
+    assert_eq(bar.border.top.__color[1], 1)
+    assert_eq(bar.border.top.__color[2], 1)
+    assert_eq(bar.border.top.__color[3], 1)
+    SlashCmdList.BEASTXP("border #33aaff")
+    assert_true(math.abs(bar.border.bottom.__color[1] - 0x33 / 255) < 0.001)
+    SlashCmdList.BEASTXP("border color reset")
+    assert_eq(bar.border.top.__color[1], 0)
+    SlashCmdList.BEASTXP("border off")
+    assert_eq(BeastXPDB.borderSize, 0)
+    assert_false(bar.border.top:IsShown(), "border still shown after off")
+
+    -- Right-click menu and settings page control border size and colour.
+    __script(bar, "OnMouseUp", "RightButton")
+    local onePx = __menu_item("Border", "1 px")
+    local white = __menu_item("Border", "Color", "White")
+    assert_true(onePx and white, "Border menu entries missing")
+    __menu_click(onePx)
+    __menu_click(white)
+    assert_eq(BeastXPDB.borderSize, 1)
+    assert_eq(bar.border.top.__color[1], 1)
+
+    open_page()
+    local borderDrop = __control("Border", "WowStyle1DropdownTemplate")
+    local borderColorDrop = __control("Border color", "WowStyle1DropdownTemplate")
+    local borderSwatch = __control("Border color", "ColorSwatchTemplate")
+    local preview = __control("Preview", nil, "Frame")
+    assert_eq(__dropdown_text(borderDrop), "1 px")
+    assert_eq(__dropdown_text(borderColorDrop), "White")
+    assert_eq(borderSwatch.__swatch[1], 1)
+    assert_true(preview.border.top:IsShown(), "preview border not shown")
+    assert_eq(preview.border.top.__color[1], 1)
+
+    __dropdown_pick(borderDrop, "2 px")
+    assert_eq(BeastXPDB.borderSize, 2)
+    assert_eq(bar.border.top:GetHeight(), 2)
+    assert_eq(preview.border.top:GetHeight(), 2)
+
+    __script(borderSwatch, "OnClick")
+    assert_true(__picker, "border swatch did not open the picker")
+    __picker_drag(0.2, 0.4, 0.6)
+    assert_eq(__dropdown_text(borderColorDrop), "Custom...")
+    assert_true(math.abs(bar.border.top.__color[2] - 0.4) < 0.001)
+    __picker_cancel()
+    assert_eq(bar.border.top.__color[1], 1, "cancel did not put the border colour back")
+
+    -- Defaults turns the border off and puts its colour back to black.
+    __script(__page_button("Defaults"), "OnClick")
+    __script(__page_button("Click again"), "OnClick")
+    assert_eq(BeastXPDB.borderSize, 0)
+    assert_false(bar.border.top:IsShown())
+    assert_false(preview.border.top:IsShown())
+    assert_eq(BeastXPDB.borderColor[1], 0)
+
+    -- Broken saved border settings fall back to defaults.
+    __boot({ pet = hunterPet(), db = { borderSize = 99, borderColor = { 2, "x", 0 } } })
+    assert_eq(BeastXPDB.borderSize, 3, "saved borderSize not clamped")
+    assert_eq(BeastXPDB.borderColor[1], 0, "broken borderColor kept")
+end)
 
 test("the settings page is registered under AddOns at login, for every class", function()
     __boot({ pet = hunterPet() })

@@ -43,6 +43,29 @@ const tocFiles = fs.readFileSync(path.join(root, "BeastXP.toc"), "utf8")
   .map((line) => line.trim())
   .filter((line) => line.length > 0 && !line.startsWith("#"));
 
+// WoW runs Lua 5.1, where every closure is capped at 60 upvalues (fengari is
+// Lua 5.3, whose cap is 255). Inspect every compiled prototype in each addon
+// file so exceeding Lua 5.1's limit fails here rather than failing to load in
+// the game.
+function checkUpvalues(file, proto) {
+  if (proto.upvalues && proto.upvalues.length > 60) {
+    fail(file, `function at line ${proto.linedefined} has ${proto.upvalues.length} upvalues (Lua 5.1 limit is 60)`);
+  }
+  for (const child of proto.p || []) {
+    checkUpvalues(file, child);
+  }
+}
+
+for (const file of tocFiles) {
+  const source = fs.readFileSync(path.join(root, ...file.split("\\")), "utf8");
+  if (lauxlib.luaL_loadbuffer(L, to_luastring(source), source.length, to_luastring("=" + file)) !== lua.LUA_OK) {
+    fail(file, to_jsstring(lua.lua_tostring(L, -1)));
+  }
+  const cl = L.stack[L.top - 1].value;
+  checkUpvalues(file, cl.p);
+  lua.lua_pop(L, 1);
+}
+
 run("tests/wow_stub.lua");
 
 lua.lua_newtable(L);

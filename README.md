@@ -21,11 +21,12 @@ QuestForever lay out theirs:
   your pet when one is out and a sample pet otherwise.
 - **Bar**: *Lock bar*, *Show tooltip*, *Width* and *Height*, *X position* and *Y position* (drag the
   slider, or type an exact number in the box beside it and press Enter), *Reset position*,
-  *Texture*, and *Color* (click the swatch for the color picker, or pick a preset). X and Y measure
+  *Texture*, *Color* (click the swatch for the color picker, or pick a preset), *Border* (*None*,
+  *1 px*, *2 px* or *3 px*) and *Border color*. X and Y measure
   the bar's center from the center of the screen: X to the right, Y up, and below 0 the other way.
   The bar is kept whole on the screen.
-- **Text**: the text style, *Loyalty*, *Happiness* and *Training points*, *Font*, a *Font size*
-  slider and *Outline*.
+- **Text**: the text style, *Text position* (*Inside*, *Above* or *Below* the bar), *Loyalty*,
+  *Happiness* and *Training points*, *Font*, a *Font size* slider and *Outline*.
 - **Tooltip and session**: *Experience rate* and *Reset session*.
 - **Alerts and colors**: *Color by happiness*, *Preview mood* (shows the preview in each mood's
   color; the bar is not touched), *Level-up sound*, *Level-up flash*, *Level-up message*,
@@ -55,7 +56,11 @@ The bar starts **unlocked** on a fresh install, so you can put it where you want
   and the bar is green while the pet is happy, yellow while it is content and red while it is
   unhappy, and your own color again whenever the mood is unknown or no pet is out. It is off for a
   fresh install.
-- **Text**: right-click the bar and pick how much it says under *Text*. Each entry shows an example:
+- **Border**: right-click the bar and pick *Border* for a solid `1 px`, `2 px` or `3 px` pixel
+  border (off for a fresh install), and *Border → Color* for black, gray, white or *Custom color...*.
+- **Text**: right-click the bar and pick how much it says under *Text*, or where it sits under
+  *Text position* (*Inside* the bar, or centered *Above* or *Below* it). Each style entry shows an
+  example:
   `Level 14   1290 / 2150  (60%)`, `14  1290/2150  60%`, `14  60%`, `60%`, or no text at all. The
   short style writes large numbers as `12.3k`. Tick *Loyalty*, *Happiness* or *Training points* in
   the same menu to add the pet's loyalty rank, its happiness (`Happy`, `Content` or `Unhappy`, as
@@ -121,6 +126,7 @@ found by its name or any part of it:
 /petxp texture <name>     for example: blizzard, solid, skills
 /petxp color              opens the color picker
 /petxp color <color>      purple | blue | green | reset | a hex code like 33aaff
+/petxp border <option>    on | off | 1-3 | color [black | gray | white | reset | hex]
 /petxp happycolor on | off  green, yellow or red by the pet's happiness
 /petxp levelalert sound | flash | chat | banner on | off   (alert works too)
 /petxp levelalert test
@@ -129,6 +135,7 @@ found by its name or any part of it:
 /petxp fade on | off      fade the bar while out of combat
 /petxp fade 0-100         the faded opacity, in percent
 /petxp text <style>       full | short | level | percent | none
+/petxp textpos <pos>      inside | above | below (textposition works too)
 /petxp loyalty on | off   the loyalty rank after the text
 /petxp happiness on | off happy, content or unhappy after the text (happy works too)
 /petxp training on | off  unspent training points after the text (tp works too)

@@ -50,8 +50,9 @@ local DROPDOWN_WIDTH = 220
 local SLIDER_WIDTH = 250
 local NUMBER_BOX_WIDTH = 52
 
--- The preview is the bar at its real size, up to what fits in its row.
-local PREVIEW_ROW_HEIGHT = 34
+-- The preview is the bar at its real size, up to what fits in its row, with
+-- room above and below it when the text sits outside the bar.
+local PREVIEW_ROW_HEIGHT = 64
 local PREVIEW_MAX_WIDTH = 300
 local PREVIEW_MAX_HEIGHT = 30
 
@@ -200,8 +201,8 @@ local function MediaDropdown(row, choicesFunc, key, apply)
     end)
 end
 
-local function MatchesPreset(color)
-    for _, preset in ipairs(API.COLOR_PRESETS) do
+local function MatchesPreset(color, presets)
+    for _, preset in ipairs(presets or API.COLOR_PRESETS) do
         if API.SameColor(color, preset.color) then return true end
     end
     return false
@@ -223,7 +224,9 @@ local function UpdatePreview()
     end
     preview.mood = mood
     API.ApplyTexture(preview)
+    API.ApplyBorder(preview)
     API.ApplyFont(preview)
+    API.ApplyTextPosition(preview)
 
     preview.status:SetMinMaxValues(0, max > 0 and max or 1)
     preview.status:SetValue(math.min(current, max))
@@ -262,6 +265,7 @@ local function RefreshPage()
     SetBoxValue(controls.yBox, y)
     controls.fontSize:SetValue(db.fontSize)
     controls.swatch:SetColorRGB(db.barColor[1], db.barColor[2], db.barColor[3])
+    controls.borderSwatch:SetColorRGB(db.borderColor[1], db.borderColor[2], db.borderColor[3])
     for _, dropdown in ipairs(controls.dropdowns) do
         dropdown:GenerateMenu()
     end
@@ -388,6 +392,38 @@ local function BuildBarSection()
     end)
     presets:ClearAllPoints()
     presets:SetPoint("LEFT", swatch, "RIGHT", 8, 0)
+
+    Dropdown(Row("Border"), DROPDOWN_WIDTH, function(_, root)
+        local db = API.GetDB()
+        for _, entry in ipairs(API.BORDER_SIZES) do
+            local size = entry.value
+            root:CreateRadio(entry.name,
+                function() return db.borderSize == size end,
+                function() API.SetBorderSize(size) end)
+        end
+    end)
+
+    local borderColorRow = Row("Border color")
+    local borderSwatch = CreateFrame("Button", nil, borderColorRow, "ColorSwatchTemplate")
+    borderSwatch:SetPoint("LEFT", borderColorRow, "CENTER", CONTROL_X, 0)
+    borderSwatch:SetScript("OnClick", function() API.OpenBorderColorPicker() end)
+    Tooltip(borderSwatch, "Click to pick any border color.")
+    controls.borderSwatch = borderSwatch
+
+    local borderPresets = Dropdown(borderColorRow, DROPDOWN_WIDTH - 32, function(_, root)
+        local db = API.GetDB()
+        for _, preset in ipairs(API.BORDER_COLOR_PRESETS) do
+            local color = preset.color
+            root:CreateRadio(preset.name,
+                function() return API.SameColor(db.borderColor, color) end,
+                function() API.SetBorderColor(color[1], color[2], color[3]) end)
+        end
+        root:CreateRadio("Custom...",
+            function() return not MatchesPreset(db.borderColor, API.BORDER_COLOR_PRESETS) end,
+            function() API.OpenBorderColorPicker() end)
+    end)
+    borderPresets:ClearAllPoints()
+    borderPresets:SetPoint("LEFT", borderSwatch, "RIGHT", 8, 0)
 end
 
 local function BuildTextSection()
@@ -400,6 +436,16 @@ local function BuildTextSection()
             root:CreateRadio(style.name,
                 function() return db.textStyle == key end,
                 function() API.SetTextStyle(key) end)
+        end
+    end)
+
+    Dropdown(Row("Text position"), DROPDOWN_WIDTH, function(_, root)
+        local db = API.GetDB()
+        for _, position in ipairs(API.TEXT_POSITIONS) do
+            local key = position.key
+            root:CreateRadio(position.name,
+                function() return db.textPosition == key end,
+                function() API.SetTextPosition(key) end)
         end
     end)
 

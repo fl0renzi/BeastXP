@@ -59,8 +59,10 @@ local POINT_OFFSETS = {
 }
 
 -- No border: a dark backing one pixel wider than the bar on every side, which
--- is enough edge to read against any background.
+-- is enough edge to read against any background. When the text sits above or
+-- below the bar, it clears that backing by TEXT_GAP pixels.
 local BAR_INSET = 1
+local TEXT_GAP  = 3
 local BACKING_COLOR = { 0, 0, 0, 0.6 }
 
 local GRIP_TEXTURE = "Interface\\ChatFrame\\UI-ChatIM-SizeGrabber"
@@ -75,6 +77,22 @@ local COLOR_PRESETS = {
     { key = "purple", name = "Experience purple", color = XP_COLOR },
     { key = "blue",   name = "Rested blue",       color = { 0.0, 0.39, 0.88 } },
     { key = "green",  name = "Reputation green",  color = { 0.0, 0.6, 0.1 } },
+}
+
+-- Optional solid pixel border around the bar (0 = off).
+local BORDER_SIZES = {
+    { value = 0, name = "None" },
+    { value = 1, name = "1 px" },
+    { value = 2, name = "2 px" },
+    { value = 3, name = "3 px" },
+}
+local MIN_BORDER_SIZE, MAX_BORDER_SIZE = 0, 3
+
+local DEFAULT_BORDER_COLOR = { 0.0, 0.0, 0.0 }
+local BORDER_COLOR_PRESETS = {
+    { key = "black", name = "Black", color = DEFAULT_BORDER_COLOR },
+    { key = "gray",  name = "Gray",  color = { 0.35, 0.35, 0.35 } },
+    { key = "white", name = "White", color = { 1.0, 1.0, 1.0 } },
 }
 
 -- With Color by happiness on, the bar takes the pet's mood colour instead,
@@ -180,16 +198,26 @@ local TEXT_STYLES = {
     { key = "none",    name = "No text" },
 }
 
+-- Where the bar's text sits: inside the bar, or centered above or below it.
+-- The key is what is saved and the slash command word.
+local TEXT_POSITIONS = {
+    { key = "inside", name = "Inside" },
+    { key = "above",  name = "Above"  },
+    { key = "below",  name = "Below"  },
+}
+
 local DEFAULTS = {
     width        = DEFAULT_WIDTH,
     height       = DEFAULT_HEIGHT,
     locked       = false,
     showTooltip  = true,
     texturePath  = "Interface\\TargetingFrame\\UI-StatusBar",
+    borderSize   = 0,
     fontPath     = "Fonts\\FRIZQT__.TTF",
     fontSize     = 11,
     outline      = "",
     textStyle    = "full",
+    textPosition = "inside",
     -- What the bar's text adds after its style.
     textLoyalty   = false,
     textHappiness = false,
@@ -293,6 +321,8 @@ local function InitDB()
     end
 
     db.fontSize = Clamp(Round(db.fontSize), MIN_FONT_SIZE, MAX_FONT_SIZE)
+    if db.borderSize ~= db.borderSize then db.borderSize = DEFAULTS.borderSize end
+    db.borderSize = Clamp(Round(db.borderSize), MIN_BORDER_SIZE, MAX_BORDER_SIZE)
     if db.fadeOpacity ~= db.fadeOpacity then db.fadeOpacity = DEFAULTS.fadeOpacity end
     db.fadeOpacity = Clamp(Round(db.fadeOpacity), MIN_FADE, MAX_FADE)
 
@@ -308,21 +338,29 @@ local function InitDB()
     end
     if not styleKnown then db.textStyle = DEFAULTS.textStyle end
 
-    -- The bar colour is three numbers from 0 to 1. Anything else goes back to
-    -- the experience purple, as a fresh table: a colour change writes into
-    -- the saved table, and must never write into XP_COLOR.
-    local color = db.barColor
-    local colorValid = type(color) == "table"
-    if colorValid then
+    local positionKnown = false
+    for _, position in ipairs(TEXT_POSITIONS) do
+        if db.textPosition == position.key then positionKnown = true end
+    end
+    if not positionKnown then db.textPosition = DEFAULTS.textPosition end
+
+    -- Saved colours are three numbers from 0 to 1. Anything else goes back to
+    -- its default as a fresh table, so colour changes never mutate the default.
+    local function ValidColor(color)
+        if type(color) ~= "table" then return false end
         for i = 1, 3 do
             local channel = color[i]
             if type(channel) ~= "number" or channel ~= channel or channel < 0 or channel > 1 then
-                colorValid = false
+                return false
             end
         end
+        return true
     end
-    if not colorValid then
+    if not ValidColor(db.barColor) then
         db.barColor = { XP_COLOR[1], XP_COLOR[2], XP_COLOR[3] }
+    end
+    if not ValidColor(db.borderColor) then
+        db.borderColor = { DEFAULT_BORDER_COLOR[1], DEFAULT_BORDER_COLOR[2], DEFAULT_BORDER_COLOR[3] }
     end
 
     -- A position is saved once the bar has been moved. A broken one is dropped
@@ -656,7 +694,12 @@ local function ShowTooltip(owner)
         GameTooltip:Show()
         return
     end
-    GameTooltip:SetOwner(owner, "ANCHOR_TOP")
+    if db.textPosition == "above" then
+        local outset = math.max(0, db.borderSize - BAR_INSET)
+        GameTooltip:SetOwner(owner, "ANCHOR_TOP", 0, TEXT_GAP + outset + db.fontSize + 2)
+    else
+        GameTooltip:SetOwner(owner, "ANCHOR_TOP")
+    end
 
     if pet.present then
         GameTooltip:AddLine(SafeValue(UnitName("pet")) or "Your pet", 1, 1, 1)
@@ -770,6 +813,17 @@ local function BuildBarVisuals(frame)
     local backing = frame:CreateTexture(nil, "BACKGROUND")
     backing:SetAllPoints(frame)
     backing:SetColorTexture(unpack(BACKING_COLOR))
+
+    -- Four solid edge textures for the optional pixel border, hidden while
+    -- borderSize is 0. Drawn on the frame around status so there is no
+    -- BackdropTemplate and no overlap with the fill.
+    local border = {}
+    for _, side in ipairs({ "top", "bottom", "left", "right" }) do
+        local edge = frame:CreateTexture(nil, "OVERLAY")
+        edge:Hide()
+        border[side] = edge
+    end
+    frame.border = border
 
     local status = CreateFrame("StatusBar", nil, frame)
     status:SetPoint("TOPLEFT", BAR_INSET, -BAR_INSET)
@@ -888,11 +942,92 @@ local function WatchBarFont()
     end)
 end
 
+-- How many pixels a thick border extends past the outer edge of the bar frame.
+local function BorderOutset()
+    return math.max(0, db.borderSize - BAR_INSET)
+end
+
+-- Colours the optional pixel border on the bar or the settings preview.
+local function ApplyBorderColor(frame)
+    local color = db.borderColor
+    local r, g, b = color[1], color[2], color[3]
+    for _, edge in pairs(frame.border) do
+        edge:SetColorTexture(r, g, b, 1)
+    end
+end
+
+-- Shows or hides the four solid edge textures around the status bar. At 1 px
+-- they sit on the bar's own backing rim; thicker borders grow outward so even
+-- a 6 px bar keeps its full fill.
+local function ApplyBorder(frame)
+    local size = db.borderSize
+    local border = frame.border
+    if size <= 0 then
+        for _, edge in pairs(border) do edge:Hide() end
+        return
+    end
+
+    local status = frame.status
+    border.top:ClearAllPoints()
+    border.top:SetPoint("BOTTOMLEFT", status, "TOPLEFT", -size, 0)
+    border.top:SetPoint("BOTTOMRIGHT", status, "TOPRIGHT", size, 0)
+    border.top:SetHeight(size)
+
+    border.bottom:ClearAllPoints()
+    border.bottom:SetPoint("TOPLEFT", status, "BOTTOMLEFT", -size, 0)
+    border.bottom:SetPoint("TOPRIGHT", status, "BOTTOMRIGHT", size, 0)
+    border.bottom:SetHeight(size)
+
+    border.left:ClearAllPoints()
+    border.left:SetPoint("TOPRIGHT", status, "TOPLEFT", 0, 0)
+    border.left:SetPoint("BOTTOMRIGHT", status, "BOTTOMLEFT", 0, 0)
+    border.left:SetWidth(size)
+
+    border.right:ClearAllPoints()
+    border.right:SetPoint("TOPLEFT", status, "TOPRIGHT", 0, 0)
+    border.right:SetPoint("BOTTOMLEFT", status, "BOTTOMRIGHT", 0, 0)
+    border.right:SetWidth(size)
+
+    ApplyBorderColor(frame)
+    for _, edge in pairs(border) do edge:Show() end
+end
+
+-- Keeps Edit Mode's label and coordinates above the bar's text when the text
+-- itself sits above the bar.
+local function PlaceEditLabel()
+    if not (bar and bar.editName) then return end
+    bar.editName:ClearAllPoints()
+    local outset = BorderOutset()
+    local gap = db.textPosition == "above" and (TEXT_GAP + outset + db.fontSize + 5) or (3 + outset)
+    bar.editName:SetPoint("BOTTOMLEFT", bar.highlight, "TOPLEFT", 0, gap)
+end
+
+-- Inside the bar the text is anchored on both sides so a narrow bar truncates
+-- it cleanly; above or below it is centered on the bar's outer edge with no
+-- width clamp, so a thin or narrow bar can still carry a full line of text.
+local function ApplyTextPosition(frame)
+    local text = frame.text
+    text:ClearAllPoints()
+    local gap = TEXT_GAP + BorderOutset()
+    if db.textPosition == "above" then
+        text:SetPoint("BOTTOM", frame, "TOP", 0, gap)
+    elseif db.textPosition == "below" then
+        text:SetPoint("TOP", frame, "BOTTOM", 0, -gap)
+    else
+        text:SetPoint("LEFT", frame.status, "LEFT", 2, 0)
+        text:SetPoint("RIGHT", frame.status, "RIGHT", -2, 0)
+    end
+    if frame == bar then PlaceEditLabel() end
+end
+
 -- The bar's font and the preview's. Only the bar waits for its file: the
 -- preview is drawn again whenever the settings page shows.
 local function ApplyFont(frame)
     PutFont(frame.text)
-    if frame == bar then WatchBarFont() end
+    if frame == bar then
+        WatchBarFont()
+        PlaceEditLabel()
+    end
 end
 
 -- The bar colour, on the fill and, dimmed, on the track behind it. With Color
@@ -1032,6 +1167,7 @@ local function EnsureBar()
     local name = highlight:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     name:SetPoint("BOTTOMLEFT", highlight, "TOPLEFT", 0, 3)
     name:SetText(addonName)
+    bar.editName = name
     local readout = highlight:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     readout:SetPoint("LEFT", name, "RIGHT", 8, 0)
     readout:SetTextColor(unpack(READOUT_COLOR))
@@ -1085,7 +1221,9 @@ local function EnsureBar()
 
     ApplyLayout()
     ApplyTexture(bar)
+    ApplyBorder(bar)
     ApplyFont(bar)
+    ApplyTextPosition(bar)
     ApplyLock()
     ApplyFade()
     return bar
@@ -1164,6 +1302,8 @@ end
 -- follows, and the whole fades over the last BANNER_FADE. Its OnUpdate runs
 -- only while it shows. Art the client does not have is drawn in plain
 -- colours instead.
+local ShowBanner
+do
 local BANNER_WIDTH, BANNER_HEIGHT = 418, 88
 local BANNER_TIME, BANNER_GROW, BANNER_FADE = 4.5, 0.5, 1
 
@@ -1246,7 +1386,7 @@ end
 
 -- Shows the banner from the start, for the pet and level given. points is
 -- the training points to spend, left out when there are none.
-local function ShowBanner(name, level, points)
+function ShowBanner(name, level, points)
     local frame = EnsureBanner()
     frame.name:SetText(("%s has reached"):format(name))
     frame.level:SetText(("Level %d"):format(level))
@@ -1259,6 +1399,7 @@ local function ShowBanner(name, level, points)
     frame.level:SetAlpha(0)
     frame.points:SetAlpha(0)
     frame:Show()
+end
 end
 
 local function LevelUpAlert(test)
@@ -1399,21 +1540,45 @@ local function SameColor(color, other)
         and math.abs(color[3] - other[3]) < 0.005
 end
 
+local function SetBorderSize(size)
+    db.borderSize = Clamp(Round(size), MIN_BORDER_SIZE, MAX_BORDER_SIZE)
+    if bar then
+        ApplyBorder(bar)
+        ApplyTextPosition(bar)
+    end
+    NotifyChanged()
+end
+
+local function SetBorderColor(r, g, b)
+    local color = db.borderColor
+    color[1], color[2], color[3] = Clamp(r, 0, 1), Clamp(g, 0, 1), Clamp(b, 0, 1)
+    if bar and db.borderSize > 0 then ApplyBorderColor(bar) end
+    NotifyChanged()
+end
+
 -- The client's own colour picker, previewing on the bar as it is dragged.
--- Cancel puts back the colour the bar had when the picker opened.
-local function OpenColorPicker()
+-- Cancel puts back the colour it had when the picker opened.
+local function OpenPicker(color, apply, hint)
     if not (ColorPickerFrame and ColorPickerFrame.SetupColorPickerAndShow) then
-        Print("the color picker is not available on this client; give a hex code instead, for example /petxp color 33aaff.")
+        Print("the color picker is not available on this client; give a hex code instead, for example " .. hint .. ".")
         return
     end
 
-    local oldR, oldG, oldB = db.barColor[1], db.barColor[2], db.barColor[3]
+    local oldR, oldG, oldB = color[1], color[2], color[3]
     ColorPickerFrame:SetupColorPickerAndShow({
         r = oldR, g = oldG, b = oldB,
         hasOpacity = false,
-        swatchFunc = function() SetBarColor(ColorPickerFrame:GetColorRGB()) end,
-        cancelFunc = function() SetBarColor(oldR, oldG, oldB) end,
+        swatchFunc = function() apply(ColorPickerFrame:GetColorRGB()) end,
+        cancelFunc = function() apply(oldR, oldG, oldB) end,
     })
+end
+
+local function OpenColorPicker()
+    OpenPicker(db.barColor, SetBarColor, "/petxp color 33aaff")
+end
+
+local function OpenBorderColorPicker()
+    OpenPicker(db.borderColor, SetBorderColor, "/petxp border color 000000")
 end
 
 local function SetFontPath(path)
@@ -1437,6 +1602,12 @@ end
 local function SetTextStyle(key)
     db.textStyle = key
     Refresh()
+    NotifyChanged()
+end
+
+local function SetTextPosition(key)
+    db.textPosition = key
+    if bar then ApplyTextPosition(bar) end
     NotifyChanged()
 end
 
@@ -1571,11 +1742,14 @@ end
 local function ResetDefaults()
     for key, value in pairs(DEFAULTS) do db[key] = value end
     db.barColor = { XP_COLOR[1], XP_COLOR[2], XP_COLOR[3] }
+    db.borderColor = { DEFAULT_BORDER_COLOR[1], DEFAULT_BORDER_COLOR[2], DEFAULT_BORDER_COLOR[3] }
     WatchCombat()
     if bar then
         ApplyLayout()
         ApplyTexture(bar)
+        ApplyBorder(bar)
         ApplyFont(bar)
+        ApplyTextPosition(bar)
         ApplyLock()
     end
     Refresh()
@@ -1627,6 +1801,105 @@ end
 local function FontChoices() return MediaChoices("font", BUILTIN_FONTS) end
 local function TextureChoices() return MediaChoices("statusbar", BUILTIN_TEXTURES) end
 
+--------------------------------------------------------------------------------
+-- Shared API (for the settings page, the right-click menu and slash commands)
+--------------------------------------------------------------------------------
+-- BeastXP_Options.lua, ShowMenu and SlashCmdList all go through API so the
+-- three can never disagree, and closures stay well under Lua 5.1's 60-upvalue
+-- limit.
+
+local API = {
+    Version = VERSION, -- nil when the toc names none
+    GetDB = function() return db end,
+    Print = Print,
+
+    BuildBarVisuals = BuildBarVisuals,
+    ApplyTexture = ApplyTexture,
+    ApplyBorder = ApplyBorder,
+    ApplyFont = ApplyFont,
+    ApplyTextPosition = ApplyTextPosition,
+    FormatText = FormatText,
+    -- The preview shows the real pet when one is out and reports its
+    -- experience, and the sample pet of the Text menu's examples otherwise:
+    -- level, experience, the most there is, loyalty, happiness and training
+    -- points, then the mood as a number for the happiness colour.
+    PreviewPet = function()
+        if pet.present and pet.max > 0 then
+            return pet.level, pet.current, pet.max, PetLoyalty(), PetHappiness(), PetTrainingPoints(), PetMood()
+        end
+        return 14, 1290, 2150, "Faithful", "Happy", 25, 3
+    end,
+    HAPPINESS_TEXT = HAPPINESS_TEXT,
+    FlashFrame = FlashFrame,
+    TestAlert = function() LevelUpAlert(true) end,
+    TestFeedAlert = function() FeedAlert(nil, true) end,
+    -- The colour a test feed reminder flashes in, for the preview.
+    FeedTestColor = function() return HAPPINESS_COLORS[TestMood()] end,
+    SetFadeOutOfCombat = SetFadeOutOfCombat,
+    SetFadeOpacity = SetFadeOpacity,
+    MIN_FADE = MIN_FADE,
+    MAX_FADE = MAX_FADE,
+
+    SetLocked = SetLocked,
+    SetShowTooltip = SetShowTooltip,
+    SetBarSize = SetBarSize,
+    BarPosition = BarPosition,
+    SetBarPosition = SetBarPosition,
+    -- The X and Y sliders reach the edges of the screen; the setter keeps
+    -- the whole bar on it.
+    PositionRange = function()
+        return math.floor(UIParent:GetWidth() / 2), math.floor(UIParent:GetHeight() / 2)
+    end,
+    SetTexturePath = SetTexturePath,
+    SetBarColor = SetBarColor,
+    OpenColorPicker = OpenColorPicker,
+    SetBorderSize = SetBorderSize,
+    SetBorderColor = SetBorderColor,
+    OpenBorderColorPicker = OpenBorderColorPicker,
+    SetTextStyle = SetTextStyle,
+    SetTextPosition = SetTextPosition,
+    SetTextLoyalty = SetTextLoyalty,
+    SetTextHappiness = SetTextHappiness,
+    SetTextTraining = SetTextTraining,
+    SetTooltipRate = SetTooltipRate,
+    RestartSession = RestartSession,
+    SetHappyColor = SetHappyColor,
+    SetAlert = SetAlert,
+    ALERTS = ALERTS,
+    SetFontPath = SetFontPath,
+    SetFontSize = SetFontSize,
+    SetOutline = SetOutline,
+    ResetLayout = ResetLayout,
+    ResetDefaults = ResetDefaults,
+
+    TextureChoices = TextureChoices,
+    FontChoices = FontChoices,
+    SamePath = SamePath,
+    SameColor = SameColor,
+    COLOR_PRESETS = COLOR_PRESETS,
+    BORDER_SIZES = BORDER_SIZES,
+    BORDER_COLOR_PRESETS = BORDER_COLOR_PRESETS,
+    TEXT_STYLES = TEXT_STYLES,
+    TEXT_POSITIONS = TEXT_POSITIONS,
+    OUTLINES = OUTLINES,
+
+    MIN_WIDTH = MIN_WIDTH,
+    MaxWidth = MaxWidth,
+    MIN_HEIGHT = MIN_HEIGHT,
+    MAX_HEIGHT = MAX_HEIGHT,
+    MIN_FONT_SIZE = MIN_FONT_SIZE,
+    MAX_FONT_SIZE = MAX_FONT_SIZE,
+}
+ns.API = API
+
+-- The settings page lives in BeastXP_Options.lua, which sets ns.OpenSettings.
+local function OpenSettings()
+    if not (ns.OpenSettings and ns.OpenSettings()) then
+        Print("the settings page is not available on this client; /petxp help lists the commands.")
+    end
+end
+
+do
 -- A submenu with one radio per choice, checked against the saved path.
 local function AddMediaMenu(root, title, choices, key, apply)
     local submenu = root:CreateButton(title)
@@ -1639,13 +1912,6 @@ local function AddMediaMenu(root, title, choices, key, apply)
     -- A large LibSharedMedia collection would run off the screen.
     if #choices > 20 and submenu.SetScrollMode then
         submenu:SetScrollMode(400)
-    end
-end
-
--- The settings page lives in BeastXP_Options.lua, which sets ns.OpenSettings.
-local function OpenSettings()
-    if not (ns.OpenSettings and ns.OpenSettings()) then
-        Print("the settings page is not available on this client; /petxp help lists the commands.")
     end
 end
 
@@ -1684,81 +1950,108 @@ function ShowMenu(owner)
         root:CreateTitle(VERSION and (addonName .. " " .. VERSION) or addonName)
         root:CreateCheckbox("Lock bar",
             function() return db.locked end,
-            function() SetLocked(not db.locked) end)
+            function() API.SetLocked(not db.locked) end)
         root:CreateCheckbox("Show tooltip",
             function() return db.showTooltip end,
-            function() SetShowTooltip(not db.showTooltip) end)
+            function() API.SetShowTooltip(not db.showTooltip) end)
         root:CreateCheckbox("Experience rate in tooltip",
             function() return db.tooltipRate end,
-            function() SetTooltipRate(not db.tooltipRate) end)
+            function() API.SetTooltipRate(not db.tooltipRate) end)
 
         root:CreateCheckbox("Fade out of combat",
             function() return db.fadeOutOfCombat end,
-            function() SetFadeOutOfCombat(not db.fadeOutOfCombat) end)
+            function() API.SetFadeOutOfCombat(not db.fadeOutOfCombat) end)
 
-        AddAlertMenu(root, "Level-up alert", "level", "Test alert", function() LevelUpAlert(true) end)
-        AddAlertMenu(root, "Feed reminder", "feed", "Test reminder", function() FeedAlert(nil, true) end)
+        AddAlertMenu(root, "Level-up alert", "level", "Test alert", API.TestAlert)
+        AddAlertMenu(root, "Feed reminder", "feed", "Test reminder", API.TestFeedAlert)
 
-        AddMediaMenu(root, "Texture", TextureChoices(), "texturePath", SetTexturePath)
+        AddMediaMenu(root, "Texture", API.TextureChoices(), "texturePath", API.SetTexturePath)
 
         local colorMenu = root:CreateButton("Bar color")
-        for _, preset in ipairs(COLOR_PRESETS) do
+        for _, preset in ipairs(API.COLOR_PRESETS) do
             local color = preset.color
             colorMenu:CreateRadio(preset.name,
-                function() return SameColor(db.barColor, color) end,
-                function() SetBarColor(color[1], color[2], color[3]) end)
+                function() return API.SameColor(db.barColor, color) end,
+                function() API.SetBarColor(color[1], color[2], color[3]) end)
         end
-        colorMenu:CreateButton("Custom color...", function() OpenColorPicker() end)
+        colorMenu:CreateButton("Custom color...", API.OpenColorPicker)
         colorMenu:CreateDivider()
         colorMenu:CreateCheckbox("Color by happiness",
             function() return db.happyColor end,
-            function() SetHappyColor(not db.happyColor) end)
+            function() API.SetHappyColor(not db.happyColor) end)
+
+        local borderMenu = root:CreateButton("Border")
+        for _, entry in ipairs(API.BORDER_SIZES) do
+            local size = entry.value
+            borderMenu:CreateRadio(entry.name,
+                function() return db.borderSize == size end,
+                function() API.SetBorderSize(size) end)
+        end
+        borderMenu:CreateDivider()
+        local borderColorMenu = borderMenu:CreateButton("Color")
+        for _, preset in ipairs(API.BORDER_COLOR_PRESETS) do
+            local color = preset.color
+            borderColorMenu:CreateRadio(preset.name,
+                function() return API.SameColor(db.borderColor, color) end,
+                function() API.SetBorderColor(color[1], color[2], color[3]) end)
+        end
+        borderColorMenu:CreateButton("Custom color...", API.OpenBorderColorPicker)
 
         local textMenu = root:CreateButton("Text")
-        for _, style in ipairs(TEXT_STYLES) do
+        for _, style in ipairs(API.TEXT_STYLES) do
             local key = style.key
             textMenu:CreateRadio(style.name,
                 function() return db.textStyle == key end,
-                function() SetTextStyle(key) end)
+                function() API.SetTextStyle(key) end)
         end
         textMenu:CreateDivider()
         textMenu:CreateCheckbox("Loyalty",
             function() return db.textLoyalty end,
-            function() SetTextLoyalty(not db.textLoyalty) end)
+            function() API.SetTextLoyalty(not db.textLoyalty) end)
         textMenu:CreateCheckbox("Happiness",
             function() return db.textHappiness end,
-            function() SetTextHappiness(not db.textHappiness) end)
+            function() API.SetTextHappiness(not db.textHappiness) end)
         textMenu:CreateCheckbox("Training points",
             function() return db.textTraining end,
-            function() SetTextTraining(not db.textTraining) end)
+            function() API.SetTextTraining(not db.textTraining) end)
 
-        AddMediaMenu(root, "Font", FontChoices(), "fontPath", SetFontPath)
+        local textPosMenu = root:CreateButton("Text position")
+        for _, position in ipairs(API.TEXT_POSITIONS) do
+            local key = position.key
+            textPosMenu:CreateRadio(position.name,
+                function() return db.textPosition == key end,
+                function() API.SetTextPosition(key) end)
+        end
+
+        AddMediaMenu(root, "Font", API.FontChoices(), "fontPath", API.SetFontPath)
 
         local sizeMenu = root:CreateButton("Font size")
         for _, size in ipairs(FONT_SIZES) do
             sizeMenu:CreateRadio(tostring(size),
                 function() return db.fontSize == size end,
-                function() SetFontSize(size) end)
+                function() API.SetFontSize(size) end)
         end
 
         local outlineMenu = root:CreateButton("Outline")
-        for _, outline in ipairs(OUTLINES) do
+        for _, outline in ipairs(API.OUTLINES) do
             local flag = outline.flag
             outlineMenu:CreateRadio(outline.name,
                 function() return db.outline == flag end,
-                function() SetOutline(flag) end)
+                function() API.SetOutline(flag) end)
         end
 
         root:CreateDivider()
-        root:CreateButton("Reset position and size", function() ResetLayout() end)
-        root:CreateButton("Settings...", function() OpenSettings() end)
+        root:CreateButton("Reset position and size", API.ResetLayout)
+        root:CreateButton("Settings...", OpenSettings)
     end)
+end
 end
 
 --------------------------------------------------------------------------------
 -- Slash command
 --------------------------------------------------------------------------------
 
+do
 local HELP = {
     "/petxp - open the settings page (also under Options, AddOns)",
     "/petxp lock - lock the bar (it hides while no pet is out)",
@@ -1771,6 +2064,7 @@ local HELP = {
     "/petxp session - this session's rate; /petxp session reset starts it over",
     "/petxp texture <name> - for example blizzard, solid or a LibSharedMedia texture",
     "/petxp color - pick the bar color, or give purple | blue | green | a hex code like 33aaff",
+    "/petxp border off | 1-3 | color <color> - add a solid border around the bar",
     "/petxp happycolor on | off - color the bar by happiness: green, yellow or red",
     "/petxp levelalert sound | flash | chat | banner on | off - what a level up does",
     "/petxp levelalert test - play the level-up alert",
@@ -1779,6 +2073,7 @@ local HELP = {
     "/petxp fade on | off - fade the bar while out of combat",
     "/petxp fade " .. MIN_FADE .. "-" .. MAX_FADE .. " - how far it fades, in percent",
     "/petxp text full | short | level | percent | none - how much the bar says",
+    "/petxp textpos inside | above | below - where the text sits on the bar",
     "/petxp loyalty on | off - add your pet's loyalty to the bar's text",
     "/petxp happiness on | off - add its happiness, Happy, Content or Unhappy",
     "/petxp training on | off - add its unspent training points (TP)",
@@ -1817,8 +2112,21 @@ local function FindTextStyle(word)
     end
 end
 
+local function FindTextPosition(word)
+    for _, position in ipairs(TEXT_POSITIONS) do
+        if position.key == word then return position end
+    end
+end
+
 local function FindColorPreset(word)
     for _, preset in ipairs(COLOR_PRESETS) do
+        if preset.key == word then return preset end
+    end
+end
+
+local function FindBorderColorPreset(word)
+    if word == "grey" then word = "gray" end
+    for _, preset in ipairs(BORDER_COLOR_PRESETS) do
         if preset.key == word then return preset end
     end
 end
@@ -1845,36 +2153,36 @@ SlashCmdList["BEASTXP"] = function(msg)
     if command == "" or command == "options" or command == "config" or command == "settings" then
         OpenSettings()
     elseif command == "lock" or command == "unlock" then
-        SetLocked(command == "lock")
+        API.SetLocked(command == "lock")
         Print(db.locked and "bar locked." or "bar unlocked: drag it to move it, drag its corner to resize it.")
     elseif command == "width" or command == "height" then
         local size = tonumber(word:match("^%d+$") or "")
         if size and command == "width" then
-            SetBarSize(size, db.height)
+            API.SetBarSize(size, db.height)
         elseif size then
-            SetBarSize(db.width, size)
+            API.SetBarSize(db.width, size)
         end
         if size then
             Print(("bar size set to %d x %d."):format(Round(db.width), Round(db.height)))
         elseif command == "width" then
             Print(("give a width from %d to %d, for example /petxp width 240.")
-                :format(MIN_WIDTH, math.floor(MaxWidth())))
+                :format(API.MIN_WIDTH, math.floor(API.MaxWidth())))
         else
             Print(("give a height from %d to %d, for example /petxp height 18.")
-                :format(MIN_HEIGHT, MAX_HEIGHT))
+                :format(API.MIN_HEIGHT, API.MAX_HEIGHT))
         end
     elseif command == "position" then
         local x, y = word:match("^(%-?%d+)%s+(%-?%d+)$")
         if x then
-            SetBarPosition(tonumber(x), tonumber(y))
-            Print(("bar moved to %d, %d from the center of the screen."):format(BarPosition()))
+            API.SetBarPosition(tonumber(x), tonumber(y))
+            Print(("bar moved to %d, %d from the center of the screen."):format(API.BarPosition()))
         else
             Print(("the bar is at %d, %d from the center of the screen. Give two numbers to move it, for example /petxp position 0 -180.")
-                :format(BarPosition()))
+                :format(API.BarPosition()))
         end
     elseif command == "tooltip" then
         if word == "on" or word == "off" then
-            SetShowTooltip(word == "on")
+            API.SetShowTooltip(word == "on")
             Print(db.showTooltip and "tooltip on: hover over the bar for your pet's details."
                 or "tooltip off: hovering over the bar shows nothing.")
         else
@@ -1882,7 +2190,7 @@ SlashCmdList["BEASTXP"] = function(msg)
         end
     elseif command == "rate" then
         if word == "on" or word == "off" then
-            SetTooltipRate(word == "on")
+            API.SetTooltipRate(word == "on")
             Print(db.tooltipRate and "the tooltip shows your pet's experience per hour and time to level."
                 or "the tooltip leaves the experience rate out.")
         else
@@ -1890,7 +2198,7 @@ SlashCmdList["BEASTXP"] = function(msg)
         end
     elseif command == "session" then
         if word == "reset" then
-            RestartSession()
+            API.RestartSession()
             Print("experience rate started over.")
         elseif word == "" then
             local perHour, toLevel = PetRate()
@@ -1905,7 +2213,7 @@ SlashCmdList["BEASTXP"] = function(msg)
         end
     elseif command == "happycolor" or command == "happycolour" then
         if word == "on" or word == "off" then
-            SetHappyColor(word == "on")
+            API.SetHappyColor(word == "on")
             Print(db.happyColor and "the bar is colored by your pet's happiness: green, yellow or red."
                 or "the bar keeps its own color.")
         else
@@ -1916,33 +2224,33 @@ SlashCmdList["BEASTXP"] = function(msg)
         local title = kind == "feed" and "feed reminder" or "level-up"
         local part, state = word:match("^(%S+)%s+(%S+)$")
         if word == "test" then
-            if kind == "feed" then FeedAlert(nil, true) else LevelUpAlert(true) end
-        elseif part and ALERTS[kind][part] and (state == "on" or state == "off") then
-            SetAlert(kind, part, state == "on")
+            if kind == "feed" then API.TestFeedAlert() else API.TestAlert() end
+        elseif part and API.ALERTS[kind][part] and (state == "on" or state == "off") then
+            API.SetAlert(kind, part, state == "on")
             Print(("%s %s %s."):format(title, part, state))
         else
-            local command = kind == "feed" and "feedalert" or "levelalert"
+            local cmd = kind == "feed" and "feedalert" or "levelalert"
             local parts = kind == "feed" and "sound, flash or chat" or "sound, flash, chat or banner"
-            Print(("use /petxp %s %s with on or off, or /petxp %s test."):format(command, parts, command))
+            Print(("use /petxp %s %s with on or off, or /petxp %s test."):format(cmd, parts, cmd))
         end
     elseif command == "fade" then
         local percent = tonumber(word:match("^(%d+)%%?$") or "")
         if word == "on" or word == "off" then
-            SetFadeOutOfCombat(word == "on")
+            API.SetFadeOutOfCombat(word == "on")
             Print(db.fadeOutOfCombat and ("the bar fades to %d%% out of combat."):format(db.fadeOpacity)
                 or "the bar stays at full opacity.")
         elseif percent then
-            SetFadeOpacity(percent)
+            API.SetFadeOpacity(percent)
             Print(("faded opacity set to %d%%%s."):format(db.fadeOpacity,
                 db.fadeOutOfCombat and "" or "; /petxp fade on turns fading on"))
         else
             Print(("use /petxp fade on or off, or an opacity from %d to %d, for example /petxp fade 40.")
-                :format(MIN_FADE, MAX_FADE))
+                :format(API.MIN_FADE, API.MAX_FADE))
         end
     elseif command == "texture" then
-        local texture = FindMedia(TextureChoices(), word)
+        local texture = FindMedia(API.TextureChoices(), word)
         if texture then
-            SetTexturePath(texture.path)
+            API.SetTexturePath(texture.path)
             Print("texture set to " .. texture.name .. ".")
         else
             Print("no texture by that name; right-click the bar to see every texture.")
@@ -1951,30 +2259,85 @@ SlashCmdList["BEASTXP"] = function(msg)
         local preset = FindColorPreset(word)
         local r, g, b = ParseHex(word)
         if word == "" then
-            OpenColorPicker()
+            API.OpenColorPicker()
         elseif word == "reset" then
-            SetBarColor(XP_COLOR[1], XP_COLOR[2], XP_COLOR[3])
+            API.SetBarColor(XP_COLOR[1], XP_COLOR[2], XP_COLOR[3])
             Print("bar color reset.")
         elseif preset then
-            SetBarColor(preset.color[1], preset.color[2], preset.color[3])
+            API.SetBarColor(preset.color[1], preset.color[2], preset.color[3])
             Print("bar color set to " .. preset.name:lower() .. ".")
         elseif r then
-            SetBarColor(r, g, b)
+            API.SetBarColor(r, g, b)
             Print("bar color set to " .. word .. ".")
         else
             Print("use purple, blue, green or a hex code like 33aaff; /petxp color on its own opens the color picker.")
         end
+    elseif command == "border" then
+        local sub, rest = word:match("^(%S*)%s*(.-)$")
+        local size = tonumber(word:match("^%d+$") or "")
+        if word == "on" then
+            API.SetBorderSize(db.borderSize > 0 and db.borderSize or 1)
+            Print(("border set to %d px."):format(db.borderSize))
+        elseif word == "off" or word == "none" then
+            API.SetBorderSize(0)
+            Print("border off.")
+        elseif size then
+            API.SetBorderSize(size)
+            Print(db.borderSize == 0 and "border off." or ("border set to %d px."):format(db.borderSize))
+        elseif sub == "color" or sub == "colour" then
+            local preset = FindBorderColorPreset(rest)
+            local r, g, b = ParseHex(rest)
+            if rest == "" then
+                API.OpenBorderColorPicker()
+            elseif rest == "reset" then
+                API.SetBorderColor(DEFAULT_BORDER_COLOR[1], DEFAULT_BORDER_COLOR[2], DEFAULT_BORDER_COLOR[3])
+                Print("border color reset.")
+            elseif preset then
+                API.SetBorderColor(preset.color[1], preset.color[2], preset.color[3])
+                Print("border color set to " .. preset.name:lower() .. ".")
+            elseif r then
+                API.SetBorderColor(r, g, b)
+                Print("border color set to " .. rest .. ".")
+            else
+                Print("use black, gray, white or a hex code like 000000; /petxp border color opens the color picker.")
+            end
+        else
+            local preset = FindBorderColorPreset(word)
+            local r, g, b = ParseHex(word)
+            if preset then
+                API.SetBorderColor(preset.color[1], preset.color[2], preset.color[3])
+                Print("border color set to " .. preset.name:lower() .. ".")
+            elseif r then
+                API.SetBorderColor(r, g, b)
+                Print("border color set to " .. word .. ".")
+            else
+                Print(("use off, %d-%d, or /petxp border color black | gray | white | a hex code.")
+                    :format(1, MAX_BORDER_SIZE))
+            end
+        end
     elseif command == "text" then
         local style = FindTextStyle(word)
+        local position = not style and FindTextPosition(word)
         if style then
-            SetTextStyle(style.key)
+            API.SetTextStyle(style.key)
             Print("text set to " .. style.key .. ".")
+        elseif position then
+            API.SetTextPosition(position.key)
+            Print("text position set to " .. position.key .. ".")
         else
             Print("use full, short, level, percent or none.")
         end
+    elseif command == "textpos" or command == "textposition" then
+        local position = FindTextPosition(word)
+        if position then
+            API.SetTextPosition(position.key)
+            Print("text position set to " .. position.key .. ".")
+        else
+            Print("use inside, above or below.")
+        end
     elseif command == "loyalty" then
         if word == "on" or word == "off" then
-            SetTextLoyalty(word == "on")
+            API.SetTextLoyalty(word == "on")
             Print(db.textLoyalty and "the bar's text shows your pet's loyalty."
                 or "the bar's text leaves loyalty out.")
         else
@@ -1982,7 +2345,7 @@ SlashCmdList["BEASTXP"] = function(msg)
         end
     elseif command == "happiness" or command == "happy" then
         if word == "on" or word == "off" then
-            SetTextHappiness(word == "on")
+            API.SetTextHappiness(word == "on")
             Print(db.textHappiness and "the bar's text shows your pet's happiness."
                 or "the bar's text leaves happiness out.")
         else
@@ -1990,16 +2353,16 @@ SlashCmdList["BEASTXP"] = function(msg)
         end
     elseif command == "training" or command == "tp" then
         if word == "on" or word == "off" then
-            SetTextTraining(word == "on")
+            API.SetTextTraining(word == "on")
             Print(db.textTraining and "the bar's text shows your pet's unspent training points."
                 or "the bar's text leaves training points out.")
         else
             Print("use /petxp training on or /petxp training off.")
         end
     elseif command == "font" then
-        local font = FindMedia(FontChoices(), word)
+        local font = FindMedia(API.FontChoices(), word)
         if font then
-            SetFontPath(font.path)
+            API.SetFontPath(font.path)
             Print("font set to " .. font.name .. ".")
         else
             Print("no font by that name; right-click the bar to see every font.")
@@ -2007,107 +2370,28 @@ SlashCmdList["BEASTXP"] = function(msg)
     elseif command == "size" then
         local size = tonumber(word:match("^%d+$") or "")
         if size then
-            SetFontSize(size)
+            API.SetFontSize(size)
             Print(("font size set to %d."):format(db.fontSize))
         else
-            Print(("give a size from %d to %d, for example /petxp size 12."):format(MIN_FONT_SIZE, MAX_FONT_SIZE))
+            Print(("give a size from %d to %d, for example /petxp size 12."):format(API.MIN_FONT_SIZE, API.MAX_FONT_SIZE))
         end
     elseif command == "outline" then
         local outline = FindOutline(word)
         if outline then
-            SetOutline(outline.flag)
+            API.SetOutline(outline.flag)
             Print("outline set to " .. outline.name:lower() .. ".")
         else
             Print("use none, outline or thick.")
         end
     elseif command == "reset" then
-        ResetLayout()
+        API.ResetLayout()
         Print("bar position and size reset.")
     else
         Print("a bar for your hunter pet's experience.")
         for _, line in ipairs(HELP) do print("  " .. line) end
     end
 end
-
---------------------------------------------------------------------------------
--- For the settings page
---------------------------------------------------------------------------------
--- BeastXP_Options.lua builds its page from these, so the page, the right-click
--- menu and the slash commands all change a setting through the same setter.
-
-ns.API = {
-    Version = VERSION, -- nil when the toc names none
-    GetDB = function() return db end,
-    Print = Print,
-
-    BuildBarVisuals = BuildBarVisuals,
-    ApplyTexture = ApplyTexture,
-    ApplyFont = ApplyFont,
-    FormatText = FormatText,
-    -- The preview shows the real pet when one is out and reports its
-    -- experience, and the sample pet of the Text menu's examples otherwise:
-    -- level, experience, the most there is, loyalty, happiness and training
-    -- points, then the mood as a number for the happiness colour.
-    PreviewPet = function()
-        if pet.present and pet.max > 0 then
-            return pet.level, pet.current, pet.max, PetLoyalty(), PetHappiness(), PetTrainingPoints(), PetMood()
-        end
-        return 14, 1290, 2150, "Faithful", "Happy", 25, 3
-    end,
-    HAPPINESS_TEXT = HAPPINESS_TEXT,
-    FlashFrame = FlashFrame,
-    TestAlert = function() LevelUpAlert(true) end,
-    TestFeedAlert = function() FeedAlert(nil, true) end,
-    -- The colour a test feed reminder flashes in, for the preview.
-    FeedTestColor = function() return HAPPINESS_COLORS[TestMood()] end,
-    SetFadeOutOfCombat = SetFadeOutOfCombat,
-    SetFadeOpacity = SetFadeOpacity,
-    MIN_FADE = MIN_FADE,
-    MAX_FADE = MAX_FADE,
-
-    SetLocked = SetLocked,
-    SetShowTooltip = SetShowTooltip,
-    SetBarSize = SetBarSize,
-    BarPosition = BarPosition,
-    SetBarPosition = SetBarPosition,
-    -- The X and Y sliders reach the edges of the screen; the setter keeps
-    -- the whole bar on it.
-    PositionRange = function()
-        return math.floor(UIParent:GetWidth() / 2), math.floor(UIParent:GetHeight() / 2)
-    end,
-    SetTexturePath = SetTexturePath,
-    SetBarColor = SetBarColor,
-    OpenColorPicker = OpenColorPicker,
-    SetTextStyle = SetTextStyle,
-    SetTextLoyalty = SetTextLoyalty,
-    SetTextHappiness = SetTextHappiness,
-    SetTextTraining = SetTextTraining,
-    SetTooltipRate = SetTooltipRate,
-    RestartSession = RestartSession,
-    SetHappyColor = SetHappyColor,
-    SetAlert = SetAlert,
-    ALERTS = ALERTS,
-    SetFontPath = SetFontPath,
-    SetFontSize = SetFontSize,
-    SetOutline = SetOutline,
-    ResetLayout = ResetLayout,
-    ResetDefaults = ResetDefaults,
-
-    TextureChoices = TextureChoices,
-    FontChoices = FontChoices,
-    SamePath = SamePath,
-    SameColor = SameColor,
-    COLOR_PRESETS = COLOR_PRESETS,
-    TEXT_STYLES = TEXT_STYLES,
-    OUTLINES = OUTLINES,
-
-    MIN_WIDTH = MIN_WIDTH,
-    MaxWidth = MaxWidth,
-    MIN_HEIGHT = MIN_HEIGHT,
-    MAX_HEIGHT = MAX_HEIGHT,
-    MIN_FONT_SIZE = MIN_FONT_SIZE,
-    MAX_FONT_SIZE = MAX_FONT_SIZE,
-}
+end
 
 --------------------------------------------------------------------------------
 -- Events
@@ -2121,6 +2405,7 @@ ns.API = {
 -- up, through FollowPet. Each is registered through pcall: registering an
 -- event the client does not have raises an error, and one missing event must
 -- not stop the rest.
+do
 local PET_EVENTS = {
     "UNIT_PET",
     "UNIT_PET_EXPERIENCE",
@@ -2212,3 +2497,4 @@ events:SetScript("OnEvent", function(self, event, unit)
     if event == "UNIT_PET" and seen.level and not seen.guid then seen.unsure = true end
     Refresh()
 end)
+end
