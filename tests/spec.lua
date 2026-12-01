@@ -339,6 +339,16 @@ test("a locked bar cannot be dragged or resized, and hides its grip", function()
 
     SlashCmdList.BEASTXP("unlock")
     assert_true(bar.grip:IsShown(), "grip not back after unlocking")
+
+    -- A locked bar at login, or built when the pet is summoned later, starts
+    -- with its grip hidden.
+    __boot({ pet = hunterPet(), db = { locked = true } })
+    assert_false(BeastXPBar.grip:IsShown(), "grip shown on a locked bar at login")
+
+    __boot({ db = { locked = true } })
+    __pet = hunterPet()
+    __fire("UNIT_PET", "player")
+    assert_false(BeastXPBar.grip:IsShown(), "grip shown when a locked bar is built on summon")
 end)
 
 test("the game's Edit Mode shows a locked bar, lets it move, and locks it again", function()

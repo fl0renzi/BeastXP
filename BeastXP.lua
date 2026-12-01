@@ -1153,6 +1153,7 @@ local function EnsureBar()
         SetHovered(false)
         GameTooltip:Hide()
     end)
+    grip:Hide()
     bar.grip = grip
 
     -- While the game's Edit Mode is open the bar is laid over in its light
@@ -1461,6 +1462,8 @@ local function Refresh()
     end
 
     local frame = EnsureBar()
+    local canMove = CanMove()
+    if frame.grip:IsShown() ~= canMove then frame.grip:SetShown(canMove) end
     frame.mood = pet.present and PetMood() or nil
     ApplyColor(frame)
     if pet.present and pet.max > 0 then

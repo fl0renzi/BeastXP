@@ -1,5 +1,9 @@
 # BeastXP
 
+## 1.5.1
+
+- Fixed: the resize grip in the corner of the bar no longer appears at login when the bar is locked.
+
 ## 1.5.0
 
 - New *Text position* option: place the bar's text *Inside* the bar (the default), or centered *Above* or *Below* it with no width truncation, so thin or narrow bars can still show a full line of text. Pick it in the right-click menu under *Text position*, on the settings page under *Text*, or with `/petxp textpos inside`, `above` or `below`.
